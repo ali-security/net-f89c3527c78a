@@ -106,3 +106,23 @@ func TestIDNASeparators(t *testing.T) {
 
 // TODO(nigeltao): test errors, once we've specified when ToASCII and ToUnicode
 // return errors.
+
+func TestToUnicodeRejectsASCIIPunycodeLabel(t *testing.T) {
+	// UTS #46 revision 33: reject xn-- labels that decode to all-ASCII.
+	_, err := ToUnicode("xn--hello-")
+	if err == nil {
+		t.Fatal("expected error for all-ASCII punycode label")
+	}
+}
+
+func TestToASCIIRejectsEmptyPunycodeLabel(t *testing.T) {
+	// A bare xn-- label decodes to the empty string, which is all-ASCII.
+	for _, s := range []string{"xn--", "example.com.xn--"} {
+		if got, err := ToASCII(s); err == nil {
+			t.Errorf("ToASCII(%q) = %q, want error for empty punycode label", s, got)
+		}
+		if got, err := ToUnicode(s); err == nil {
+			t.Errorf("ToUnicode(%q) = %q, want error for empty punycode label", s, got)
+		}
+	}
+}
