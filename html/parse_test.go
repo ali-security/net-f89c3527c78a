@@ -388,6 +388,8 @@ var renderTestBlacklist = map[string]bool{
 	// element that contains an <a> element.
 	`<!doctype html><p><a><plaintext>b`:         true,
 	`<table><math><select><mi><select></table>`: true,
+	// Due to fostering, parsing the rendered output produces a different tree.
+	`<math><mtext><table><mglyph><style><img>`: true,
 }
 
 func TestNodeConsistency(t *testing.T) {
