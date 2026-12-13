@@ -2403,8 +2403,42 @@ func TestServer_NoCrash_HandlerClose_Then_ClientClose(t *testing.T) {
 	})
 }
 
-func TestServer_Rejects_TLS10(t *testing.T) { testRejectTLS(t, tls.VersionTLS10) }
-func TestServer_Rejects_TLS11(t *testing.T) { testRejectTLS(t, tls.VersionTLS11) }
+func TestServer_Rejects_TLS10(t *testing.T) {
+	if !tls10ClientSupported() {
+		t.Skip("toolchain (Go>=1.22) no longer allows configuring TLS 1.0/1.1 client config")
+	}
+	testRejectTLS(t, tls.VersionTLS10)
+}
+func TestServer_Rejects_TLS11(t *testing.T) {
+	if !tls10ClientSupported() {
+		t.Skip("toolchain (Go>=1.22) no longer allows configuring TLS 1.0/1.1 client config")
+	}
+	testRejectTLS(t, tls.VersionTLS11)
+}
+
+// tls10ClientSupported reports whether the running crypto/tls can construct a
+// client handshake with MaxVersion pinned to TLS 1.0. Go 1.22+ removed
+// configurable TLS 1.0/1.1: such a config is rejected at validation with
+// "tls: no supported versions satisfy MinVersion and MaxVersion", so these
+// rejection tests cannot build their client there. We probe the capability
+// directly rather than parsing version strings.
+//
+// The underlying pipe is closed up front so the probe never blocks: on Go 1.12
+// the ClientHello write fails immediately with a closed-pipe error (config
+// accepted), and on Go 1.22+ the version error is returned before any write.
+// On the Linux/Windows Go 1.12 legs this returns true and the tests run; on the
+// macOS Go 1.23 leg it returns false and the tests skip.
+func tls10ClientSupported() bool {
+	c, other := net.Pipe()
+	other.Close()
+	c.Close()
+	conn := tls.Client(c, &tls.Config{
+		InsecureSkipVerify: true,
+		MaxVersion:         tls.VersionTLS10,
+	})
+	err := conn.Handshake()
+	return !(err != nil && strings.Contains(err.Error(), "no supported versions satisfy"))
+}
 
 func testRejectTLS(t *testing.T, max uint16) {
 	st := newServerTester(t, nil, func(c *tls.Config) {
