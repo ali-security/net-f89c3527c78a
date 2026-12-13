@@ -157,6 +157,11 @@ type Tokenizer struct {
 	pendingAttr   [2]span
 	attr          [][2]span
 	nAttrReturned int
+	// lastAttrValEnd is the end offset of the value span of the last
+	// attribute with a non-empty value parsed by readTag (whether or not it
+	// was saved in attr), or -1 if none. readStartTag uses it for the
+	// self-closing check.
+	lastAttrValEnd int
 	// rawTag is the "script" in "</script>" that closes the next token. If
 	// non-empty, the subsequent call to Next will return a raw or RCDATA text
 	// token: one that treats "<p>" as text instead of an element.
@@ -264,6 +269,9 @@ func (z *Tokenizer) readByte() byte {
 				z.attr[i][0].end -= x
 				z.attr[i][1].start -= x
 				z.attr[i][1].end -= x
+			}
+			if z.lastAttrValEnd >= 0 {
+				z.lastAttrValEnd -= x
 			}
 		}
 		z.raw.start, z.raw.end, z.buf = 0, d, buf1[:d]
@@ -802,8 +810,23 @@ func (z *Tokenizer) readStartTag() TokenType {
 	if raw {
 		z.rawTag = strings.ToLower(string(z.buf[z.data.start:z.data.end]))
 	}
-	// Look for a self-closing token like "<br/>".
-	if z.err == nil && z.buf[z.raw.end-2] == '/' {
+	// Look for a self-closing token (e.g. <br/>).
+	//
+	// Originally, we did this by just checking that the last character of the
+	// tag (ignoring the closing bracket) was a solidus (/) character, but this
+	// is not always accurate.
+	//
+	// We need to be careful that we don't misinterpret a non-self-closing tag
+	// as self-closing, as can happen if the tag contains unquoted attribute
+	// values (i.e. <p a=/>).
+	//
+	// To avoid this, we check that the last non-bracket character of the tag
+	// (z.raw.end-2) isn't the same character as the last non-quote character of
+	// the last attribute of the tag (z.pendingAttr[1].end-1), if the tag has
+	// attributes. The last parsed attribute value is tracked in
+	// z.lastAttrValEnd, so that it is checked even if the attribute is not
+	// saved in z.attr.
+	if z.err == nil && z.buf[z.raw.end-2] == '/' && (z.lastAttrValEnd < 0 || z.raw.end-2 != z.lastAttrValEnd-1) {
 		return SelfClosingTagToken
 	}
 	return StartTagToken
@@ -816,6 +839,7 @@ func (z *Tokenizer) readStartTag() TokenType {
 func (z *Tokenizer) readTag(saveAttr bool) {
 	z.attr = z.attr[:0]
 	z.nAttrReturned = 0
+	z.lastAttrValEnd = -1
 	// Read the tag name and attribute key/value pairs.
 	z.readTagName()
 	if z.skipWhiteSpace(); z.err != nil {
@@ -829,6 +853,13 @@ func (z *Tokenizer) readTag(saveAttr bool) {
 		z.raw.end--
 		z.readTagAttrKey()
 		z.readTagAttrVal()
+		// Track the end of the last non-empty attribute value, whether or not
+		// the attribute is saved below. Only an attribute with a non-empty key
+		// can have a non-empty value: a key is empty only when it starts with a
+		// solidus, which readTagAttrVal then consumes without reading a value.
+		if z.pendingAttr[1].start != z.pendingAttr[1].end {
+			z.lastAttrValEnd = z.pendingAttr[1].end
+		}
 		// Save pendingAttr if saveAttr and that attribute has a non-empty key.
 		if saveAttr && z.pendingAttr[0].start != z.pendingAttr[0].end {
 			z.attr = append(z.attr, z.pendingAttr)
@@ -873,10 +904,16 @@ func (z *Tokenizer) readTagAttrKey() {
 			return
 		}
 		switch c {
-		case ' ', '\n', '\r', '\t', '\f', '/':
-			z.pendingAttr[0].end = z.raw.end - 1
-			return
-		case '=', '>':
+		case '=':
+			if z.pendingAttr[0].start+1 == z.raw.end {
+				// WHATWG 13.2.5.32, if we see an equals sign before the attribute name
+				// begins, we treat it as a character in the attribute name and continue.
+				continue
+			}
+			fallthrough
+		case ' ', '\n', '\r', '\t', '\f', '/', '>':
+			// WHATWG 13.2.5.33 Attribute name state
+			// We need to reconsume the char in the after attribute name state to support the / character
 			z.raw.end--
 			z.pendingAttr[0].end = z.raw.end
 			return
@@ -893,6 +930,11 @@ func (z *Tokenizer) readTagAttrVal() {
 	}
 	c := z.readByte()
 	if z.err != nil {
+		return
+	}
+	if c == '/' {
+		// WHATWG 13.2.5.34 After attribute name state
+		// U+002F SOLIDUS (/) - Switch to the self-closing start tag state.
 		return
 	}
 	if c != '=' {

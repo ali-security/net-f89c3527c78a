@@ -408,6 +408,36 @@ func TestParseFragmentWithNilContext(t *testing.T) {
 	ParseFragment(strings.NewReader("<p>hello</p>"), nil)
 }
 
+func TestSelfClosingTagValueConfusionForeignContent(t *testing.T) {
+	// An unquoted attribute value ending in a solidus must not make a foreign
+	// element self-closing, which would move the following text out of it
+	// (see CVE-2025-22872).
+	for _, tc := range []struct{ in, want string }{
+		{`<math><mi a=/>x</mi></math>`, `<mi a="/">x</mi>`},
+		{`<math><mi ==/>x</mi></math>`, `<mi =="/">x</mi>`},
+		{`<math><mi == Axa/>x</mi></math>`, `<mi =="Axa/">x</mi>`},
+		{`<math><mi =x= />x</mi></math>`, `<mi =x="/">x</mi>`},
+		{`<math><mi xa/== />x</mi></math>`, `<mi xa="" =="/">x</mi>`},
+		// A solidus that is not part of an attribute value still closes it.
+		{`<math><mi =x/><style>a</style></math>`, `<mi =x=""></mi><style>a</style>`},
+		{`<math><mi =/>x</math>`, `<mi ==""></mi>x`},
+		{`<math><mi a/>x</math>`, `<mi a=""></mi>x`},
+		{`<svg><desc a=/>x</desc></svg>`, `<desc a="/">x</desc>`},
+	} {
+		doc, err := Parse(strings.NewReader(tc.in))
+		if err != nil {
+			t.Fatalf("%s: unexpected failure: %v", tc.in, err)
+		}
+		var b bytes.Buffer
+		if err := Render(&b, doc); err != nil {
+			t.Fatalf("%s: render failure: %v", tc.in, err)
+		}
+		if got := b.String(); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: got %q, want it to contain %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func BenchmarkParser(b *testing.B) {
 	buf, err := ioutil.ReadFile("testdata/go1.html")
 	if err != nil {
